@@ -9,7 +9,7 @@ COPY shared/package.json shared/package.json
 COPY server/package.json server/package.json
 COPY client/package.json client/package.json
 
-RUN npm ci
+RUN npm ci --include=dev
 
 # Quellcode kopieren und alle Workspaces bauen
 COPY tsconfig.base.json ./

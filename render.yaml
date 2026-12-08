@@ -4,11 +4,11 @@ services:
     runtime: node
     plan: free
     region: frankfurt
-    buildCommand: npm ci && npm run build
-    startCommand: npm start
+    buildCommand: NODE_ENV=development npm install --include=dev --no-audit --no-fund && NODE_ENV=production npm run build
+    startCommand: NODE_ENV=production npm start
     healthCheckPath: /api/health
     envVars:
-      - key: NODE_ENV
-        value: production
+      - key: NODE_VERSION
+        value: "22.14.0"
       - key: HOST
         value: 0.0.0.0
