@@ -37,6 +37,9 @@ describe('Offline-KI, Roster & Locations', () => {
       expect(a.reactionDelaySec).toBeGreaterThan(b.reactionDelaySec);
       expect(a.unforcedErrorRate).toBeGreaterThan(b.unforcedErrorRate);
       expect(a.tacticalIQ).toBeLessThan(b.tacticalIQ);
+      expect(a.speedScale).toBeLessThan(b.speedScale);
+      expect(a.powerScale).toBeLessThan(b.powerScale);
+      expect(a.reachMeters).toBeLessThan(b.reachMeters);
     }
   });
 
@@ -235,5 +238,99 @@ describe('Offline-KI, Roster & Locations', () => {
       }
     }
     expect(bouncedIn).toBe(true);
+  });
+
+  it('bestraft offene Ecken & kurze Bälle auf Legende mit harten Eck-Angriffen und bleibt bei 33 m/s stabil', () => {
+    const sim = new MatchSimulation(
+      {
+        mode: 'offline_quick',
+        format: 'first_to_7',
+        locationId: 'melbourne_hard',
+        playerIds: ['carlos_valera', 'novak_dravic'],
+        difficulty: 'legend',
+      },
+      () => 0.4
+    );
+    const ai = new AIController('legend');
+
+    // Situation: Mensch steht weit rechts (+3.2), Ball fliegt mit 33 m/s (119 km/h) Richtung Legende-KI
+    sim.phase = 'rally';
+    sim.players[0].pos = { x: 3.2, y: 0, z: 11.4 };
+    sim.players[1].pos = { x: 0.4, y: 0, z: -9.5 };
+    sim.ball.active = true;
+    sim.ball.pos = { x: 0.9, y: 0.95, z: -8.8 };
+    sim.ball.vel = { x: 0, y: 0.4, z: -33 };
+    sim.ball.bounces = 1;
+    sim.ball.isServeBall = false;
+    sim.ball.lastHitter = 0;
+
+    // Reaktionszeit abbauen, dann Schlag anfordern
+    let attackShot: ReturnType<AIController['update']>['shot'];
+    for (let i = 0; i < 8; i++) {
+      const dec = ai.update({
+        dt: PHYSICS.FIXED_DT,
+        aiIndex: 1,
+        aiPlayer: sim.players[1],
+        opponent: sim.players[0],
+        profile: getPlayerById('novak_dravic'),
+        ball: sim.ball,
+        surface: sim.location.physics,
+        score: sim.score,
+        phase: sim.phase,
+        rng: () => 0.35,
+      });
+      if (dec.shot) {
+        attackShot = dec.shot;
+        break;
+      }
+    }
+
+    expect(attackShot).toBeDefined();
+    // Legende darf bei 33 m/s NICHT in einen schwachen 0.54-Notball kippen, sondern greift die offene linke Ecke (-X) hart an!
+    expect(attackShot!.power).toBeGreaterThanOrEqual(0.88);
+    expect(attackShot!.targetX).toBeLessThanOrEqual(-3.0);
+    expect(attackShot!.targetZ).toBeGreaterThanOrEqual(8.5);
+  });
+
+  it('läuft auf Seite -Z (KI) bei tiefen Grundlinienbällen korrekt an die Grundlinie statt ans Netz (Regression Z-Clamp)', () => {
+    const sim = new MatchSimulation(
+      {
+        mode: 'offline_quick',
+        format: 'first_to_7',
+        locationId: 'melbourne_hard',
+        playerIds: ['carlos_valera', 'novak_dravic'],
+        difficulty: 'legend',
+      },
+      () => 0.5
+    );
+    const ai = new AIController('legend');
+
+    sim.phase = 'rally';
+    sim.players[1].pos = { x: 0, y: 0, z: -11.5 };
+    sim.ball.active = true;
+    sim.ball.pos = { x: 0.5, y: 1.4, z: 6.0 };
+    sim.ball.vel = { x: 1.5, y: 3.8, z: -24.0 };
+    sim.ball.bounces = 0;
+    sim.ball.isServeBall = false;
+    sim.ball.lastHitter = 0;
+
+    // Nach kurzer Reaktionszeit muss das Laufziel klar in Grundlinien-Nähe (< -8 m) liegen, niemals am Netz (-1.35)!
+    let moveTargetZ = 0;
+    for (let i = 0; i < 10; i++) {
+      const dec = ai.update({
+        dt: PHYSICS.FIXED_DT,
+        aiIndex: 1,
+        aiPlayer: sim.players[1],
+        opponent: sim.players[0],
+        profile: getPlayerById('novak_dravic'),
+        ball: sim.ball,
+        surface: sim.location.physics,
+        score: sim.score,
+        phase: sim.phase,
+        rng: () => 0.5,
+      });
+      moveTargetZ = dec.move.targetZ;
+    }
+    expect(moveTargetZ).toBeLessThan(-8.0);
   });
 });

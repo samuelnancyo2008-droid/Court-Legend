@@ -112,10 +112,11 @@ export class MatchController {
   private localPredictedZ: number = COURT.BASELINE_READY_Z;
   private localAtNetGoal = false;
 
-  // Swipe-Puffer, Return-Reaktionsverzögerung & Hawk-Eye-Anzeige
+  // Swipe-Puffer, realistische Reaktionsverzögerung & Hawk-Eye-Anzeige
   private queuedSwipe: QueuedSwipe | null = null;
-  private returnReactionTimer = 0;
-  private lastTrackedServeRally = -1;
+  private reactionTimer = 0;
+  private lastTrackedIncomingRally = -1;
+  private lastTrackedIncomingHitter: PlayerIndex | null = null;
   private hawkEyeBanner: { isIn: boolean; distanceMm: number; expiresAt: number } | null = null;
   private lastHudEmitTime = 0;
   private matchFinishedEmitted = false;
@@ -408,7 +409,7 @@ export class MatchController {
         this.queuedSwipe = {
           payload,
           createdAt: now,
-          expiresAt: now + 640,
+          expiresAt: now + 400,
         };
       }
     }
@@ -426,7 +427,7 @@ export class MatchController {
     const pX = this.localPredictedX;
     const pZ = this.localPredictedZ;
     const distXZ = Math.hypot(ballPos.x - pX, ballPos.z - pZ);
-    const maxReach = (this.localAtNetGoal ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.72;
+    const maxReach = (this.localAtNetGoal ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.34;
 
     if (ballPos.z < 0 || distXZ > maxReach) return false;
 
@@ -438,18 +439,18 @@ export class MatchController {
     // Idealer Treffpunkt leicht vor dem Körper
     const idealZ = pZ - 0.55;
 
-    // Bei gepuffertem Swipe warten wir auf den Sweetspot statt am äußersten Rand "ZU FRÜH" auszulösen!
-    if (isBuffered && ballVel.z > 0.5 && ballPos.z < idealZ - 0.65) {
+    // Bei gepuffertem Swipe warten wir kurz auf das Trefferfenster statt extrem früh abzubrechen
+    if (isBuffered && ballVel.z > 0.5 && ballPos.z < idealZ - 0.50) {
       const timeLeftMs = this.queuedSwipe ? this.queuedSwipe.expiresAt - performance.now() : 0;
       if (timeLeftMs > 55) {
         return false;
       }
     }
 
-    // Gegen schnelle 1. Aufschläge ist das Return-Timing-Fenster leicht anspruchsvoller!
+    // Anspruchsvolleres Timing-Fenster (besonders gegen schnelle 1. Aufschläge & harte Angriffe)
     const incomingSpeedXZ = Math.hypot(ballVel.x, ballVel.z);
     const isHardServeReturn = Boolean(isServeBall) && incomingSpeedXZ > 22;
-    const timingDivisor = isHardServeReturn ? 1.95 : 2.45;
+    const timingDivisor = isHardServeReturn ? 1.65 : 2.05;
     const timingOffset = clamp((ballPos.z - idealZ) / timingDivisor, -1, 1);
     const timing = evaluateTiming(timingOffset);
 
@@ -862,40 +863,68 @@ export class MatchController {
     }
 
     if (phase !== 'rally') {
-      this.returnReactionTimer = 0;
-      this.lastTrackedServeRally = -1;
+      this.reactionTimer = 0;
+      this.lastTrackedIncomingRally = -1;
+      this.lastTrackedIncomingHitter = null;
       return { x: 0, z: COURT.BASELINE_READY_Z };
     }
 
     const ballPos = this.getLocalBallViewPos();
     const ballVel = this.getLocalBallViewVel();
-    const ballComingToMe = ballVel.z > 0.25 && this.getBallLastHitter() !== this.localSlot;
+    const lastHitter = this.getBallLastHitter();
+    const ballComingToMe = ballVel.z > 0.25 && lastHitter !== this.localSlot;
 
     const baseZ = this.localAtNetGoal ? COURT.NET_RUSH_Z : COURT.BASELINE_READY_Z;
 
     if (!ballComingToMe) {
+      this.lastTrackedIncomingHitter = lastHitter;
       // Nach eigenem Aufschlag schnell in die Serve+1-Position im Zentrum bewegen!
-      const isMyServe = this.getBallLastHitter() === this.localSlot && (this.mode === 'offline' ? this.sim?.ball.isServeBall : this.latestOnlineSnap?.ball.isServeBall);
-      const shadeX = this.manualNudgeX ?? (isMyServe ? 0 : clamp(ballPos.x * 0.22, -1.5, 1.5));
+      const isMyServe = lastHitter === this.localSlot && (this.mode === 'offline' ? this.sim?.ball.isServeBall : this.latestOnlineSnap?.ball.isServeBall);
+      const shadeX = this.manualNudgeX ?? (isMyServe ? 0 : clamp(ballPos.x * 0.24, -1.65, 1.65));
       return { x: shadeX, z: baseZ };
     }
 
-    // Realistische Return-Reaktionsverzögerung gegen schnelle gegnerische Aufschläge (~0.15 s)
+    // Natürliche Reaktionszeit bei gegnerischem Schlag (verhindert Frame-0-Teleport bei scharfen Winkeln & Wrong-Footing!)
     const isServeIncoming =
       this.mode === 'offline'
         ? Boolean(this.sim?.ball.isServeBall)
         : Boolean(this.latestOnlineSnap?.ball.isServeBall);
-    const rallyNum = this.mode === 'offline' ? this.sim?.ball.rallyCount ?? 0 : 1;
-    if (isServeIncoming && rallyNum !== this.lastTrackedServeRally) {
-      this.lastTrackedServeRally = rallyNum;
-      const srvSpd = Math.hypot(ballVel.x, ballVel.z);
-      if (srvSpd > 24) {
-        this.returnReactionTimer = 0.15;
+    const rallyNum = this.mode === 'offline' ? this.sim?.ball.rallyCount ?? 0 : this.latestOnlineSnap?.tick ?? 1;
+    const isNewIncoming =
+      this.mode === 'offline'
+        ? rallyNum !== this.lastTrackedIncomingRally || lastHitter !== this.lastTrackedIncomingHitter
+        : lastHitter !== this.lastTrackedIncomingHitter;
+
+    if (isNewIncoming) {
+      this.lastTrackedIncomingRally = rallyNum;
+      this.lastTrackedIncomingHitter = lastHitter;
+
+      const incomingSpd = Math.hypot(ballVel.x, ballVel.z);
+      if (isServeIncoming && incomingSpd > 23) {
+        this.reactionTimer = clamp(0.16 + (incomingSpd - 23) * 0.0045, 0.16, 0.23);
+      } else {
+        const localVelX =
+          this.mode === 'offline'
+            ? this.sim?.players[0].vel.x ?? 0
+            : (this.latestOnlineSnap?.players[this.localSlot].vx ?? 0) * this.viewSign;
+        const quickPredX = ballPos.x + ballVel.x * 0.45;
+        const neededDirX = Math.sign(quickPredX - this.localPredictedX);
+        const wrongFooted = Math.abs(localVelX) > 1.8 && neededDirX !== 0 && Math.sign(localVelX) !== neededDirX;
+        const paceExtra = incomingSpd > 26 ? clamp((incomingSpd - 26) * 0.0055, 0, 0.065) : 0;
+        this.reactionTimer = 0.075 + paceExtra + (wrongFooted ? 0.075 : 0);
       }
     }
-    if (this.returnReactionTimer > 0) {
-      this.returnReactionTimer = Math.max(0, this.returnReactionTimer - dt);
-      return { x: this.localPredictedX, z: this.localPredictedZ };
+
+    if (this.reactionTimer > 0) {
+      this.reactionTimer = Math.max(0, this.reactionTimer - dt);
+      const localVelX =
+        this.mode === 'offline'
+          ? this.sim?.players[0].vel.x ?? 0
+          : (this.latestOnlineSnap?.players[this.localSlot].vx ?? 0) * this.viewSign;
+      return {
+        x: clamp(this.localPredictedX + localVelX * 0.08, -COURT.MAX_PLAYER_X + 0.4, COURT.MAX_PLAYER_X - 0.4),
+        z: this.localPredictedZ,
+      };
     }
 
     // Ball fliegt zu uns -> idealen Treffpunkt berechnen!

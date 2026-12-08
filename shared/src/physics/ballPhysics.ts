@@ -43,6 +43,8 @@ export interface ShotSolveParams {
   serveNumber?: 1 | 2;
   weaponCharged?: boolean;
   returningFastServe?: boolean;
+  /** 0..1 Defensiv-/Lauf-Druck (gestreckter Schlag aus vollem Lauf oder gegen sehr hartes Tempo) */
+  stretchPressure?: number;
   /** Optional deterministischer Zufallsgenerator (0..1) für Tests */
   rng?: () => number;
 }
@@ -342,6 +344,7 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
     serveNumber = 1,
     weaponCharged = false,
     returningFastServe = false,
+    stretchPressure = 0,
     rng = Math.random,
   } = params;
 
@@ -395,12 +398,18 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
     spreadMeters *= 0.65;
   }
 
-  // Realistischer Return-Druck gegen schnelle 1. Aufschläge:
-  // Aggressives Vollgas-Wischen an die Linie streut spürbar stärker als ein kontrollierter Block-Return!
+  // Realistischer Return-Druck gegen schnelle 1. Aufschläge & gestreckte Schläge aus dem vollen Lauf:
+  // Aggressives Vollgas-Wischen an die Linie streut spürbar stärker als ein kontrollierter neutraler Ball!
   let returnPaceMult = 1.0;
   if (returningFastServe) {
     returnPaceMult = 0.86;
     spreadMeters *= clampedPower > 0.78 ? 1.45 : 1.15;
+  }
+
+  const stretch = shotType === 'serve' ? 0 : clamp(stretchPressure, 0, 1);
+  if (stretch > 0.05) {
+    returnPaceMult *= 1 - stretch * 0.14;
+    spreadMeters *= 1 + stretch * (isRiskyLineShot ? 0.85 : 0.35);
   }
 
   // Bei frühem/spätem Timing verzieht der Schlag moderat statt extrem

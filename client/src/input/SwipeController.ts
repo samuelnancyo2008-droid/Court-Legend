@@ -279,11 +279,11 @@ export class SwipeController {
 
 /**
  * Bewertet die Timing-Qualität anhand der Abweichung vom idealen Treffpunkt
- * (großzügiges Sweetspot-Fenster für flüssiges Mobile-Spielgefühl).
+ * (anspruchsvoll genug, damit PERFEKT echtes Timing belohnt).
  */
 export function evaluateTiming(offsetNormalized: number): TimingQuality {
   const abs = Math.abs(offsetNormalized);
-  if (abs <= 0.42) return 'perfect';
-  if (abs <= 0.80) return 'good';
+  if (abs <= 0.30) return 'perfect';
+  if (abs <= 0.66) return 'good';
   return offsetNormalized < 0 ? 'early' : 'late';
 }

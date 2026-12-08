@@ -350,15 +350,28 @@ export class MatchSimulation {
     if (sign > 0 && this.ball.pos.z < -0.2) return false;
     if (sign < 0 && this.ball.pos.z > 0.2) return false;
 
-    // Reichweiten-Prüfung (großzügiges Mobile-Trefferfenster)
+    // Reichweiten-Prüfung (faire, realistische Mobile-Reichweite – scharfe Winkel werden echte Winner!)
     const distXZ = Math.hypot(this.ball.pos.x - p.pos.x, this.ball.pos.z - p.pos.z);
-    const maxReach = (p.atNet ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.85;
+    const maxReach = (p.atNet ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.40;
     if (distXZ > maxReach) return false;
 
     // Return beim Aufschlag darf nicht als Volley vor dem ersten Absprung geschlagen werden
     if (this.ball.isServeBall && this.ball.bounces === 0) {
       return false;
     }
+
+    // Symmetrischer Defensiv-/Stretch-Druck (Laufgeschwindigkeit, Reichweiten-Spagat, gegnerisches Tempo)
+    const incomingSpeedXZ = Math.hypot(this.ball.vel.x, this.ball.vel.z);
+    const runSpeed = Math.hypot(p.vel.x, p.vel.z);
+    const reachRatio = clamp(distXZ / Math.max(0.5, maxReach), 0, 1);
+    const reachStretch = clamp((reachRatio - 0.68) / 0.32, 0, 1);
+    const runStretch = clamp((runSpeed - 5.2) / 3.4, 0, 1);
+    const paceStretch = clamp((incomingSpeedXZ - 33) / 10, 0, 1);
+    const stretchPressure = clamp(
+      Math.max(reachStretch * 0.85, runStretch * 0.65) + paceStretch * 0.32,
+      0,
+      1
+    );
 
     // Vorhand oder Rückhand bestimmen (abhängig von Händigkeit & Spieler-Orientierung)
     const relX = (this.ball.pos.x - p.pos.x) * sign;
@@ -385,14 +398,17 @@ export class MatchSimulation {
 
     if (isWeaponShot) {
       p.momentum = 0;
-    } else if ((cmd.timing === 'perfect' || cmd.timing === 'good') && cmd.power >= 0.58) {
+    } else if (
+      stretchPressure <= 0.55 &&
+      (cmd.timing === 'perfect' || cmd.timing === 'good') &&
+      cmd.power >= 0.58
+    ) {
       p.momentum = Math.min(3, p.momentum + 1);
     } else if (cmd.timing === 'early' || cmd.timing === 'late') {
       p.momentum = Math.max(0, p.momentum - 1);
     }
 
     // Prüfen, ob ein schneller 1. Aufschlag returniert wird (realistischer Block-Return-Druck!)
-    const incomingSpeedXZ = Math.hypot(this.ball.vel.x, this.ball.vel.z);
     const returningFastServe = this.ball.isServeBall && incomingSpeedXZ > 22;
 
     const solved = computeShotVelocity({
@@ -409,6 +425,7 @@ export class MatchSimulation {
       isForehand,
       weaponCharged: isWeaponShot,
       returningFastServe,
+      stretchPressure,
       rng: this.rng,
     });
 

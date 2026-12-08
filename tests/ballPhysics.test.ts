@@ -204,4 +204,43 @@ describe('Ballphysik & Belag-Einfluss', () => {
     });
     expect(weaponShot.speedKmh).toBeGreaterThan(baseShot.speedKmh);
   });
+
+  it('dämpft Tempo und erhöht Streuung bei gestrecktem Schlag aus dem vollen Lauf (Stretch-Druck)', () => {
+    const profile = getPlayerById('carlos_valera');
+    const balanced = computeShotVelocity({
+      origin: { x: 2.2, y: 1.0, z: 10.6 },
+      targetX: -3.7,
+      targetZ: -9.8,
+      shotType: 'topspin',
+      power: 0.9,
+      timing: 'good',
+      timingOffset: 0.1,
+      profile,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      stretchPressure: 0,
+      rng: () => 0.95,
+    });
+    const stretched = computeShotVelocity({
+      origin: { x: 2.2, y: 1.0, z: 10.6 },
+      targetX: -3.7,
+      targetZ: -9.8,
+      shotType: 'topspin',
+      power: 0.9,
+      timing: 'good',
+      timingOffset: 0.1,
+      profile,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      stretchPressure: 0.9,
+      rng: () => 0.95,
+    });
+
+    expect(stretched.speedKmh).toBeLessThan(balanced.speedKmh);
+    expect(Math.abs(stretched.actualTargetX - -3.7)).toBeGreaterThan(
+      Math.abs(balanced.actualTargetX - -3.7)
+    );
+  });
 });
