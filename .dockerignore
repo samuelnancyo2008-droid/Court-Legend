@@ -1,0 +1,12 @@
+node_modules
+npm-debug.log*
+.git
+.gitignore
+dist
+shared/dist
+server/dist
+client/dist
+server/data
+*.log
+.DS_Store
+Thumbs.db
