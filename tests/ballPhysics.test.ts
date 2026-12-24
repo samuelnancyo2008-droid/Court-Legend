@@ -6,6 +6,8 @@ import {
   computeShotVelocity,
   createInitialBall,
   evaluateHawkEyeCall,
+  getMaxOverheadReachY,
+  getNetContactReach,
   getPlayerById,
   isPointInServiceBox,
   isPointInSinglesCourt,
@@ -241,6 +243,133 @@ describe('Ballphysik & Belag-Einfluss', () => {
     expect(stretched.speedKmh).toBeLessThan(balanced.speedKmh);
     expect(Math.abs(stretched.actualTargetX - -3.7)).toBeGreaterThan(
       Math.abs(balanced.actualTargetX - -3.7)
+    );
+  });
+
+  it('erzeugt deutlich spürbare Spieler-Unterschiede (Aufschlag, Spin, Volley-Reichweite & Heimatbelag)', () => {
+    const hargrove = getPlayerById('pete_hargrove'); // Serve 99, Volley 99, Grass
+    const kowalska = getPlayerById('iga_kowalska'); // Serve 74, Volley 66, Clay
+    const soler = getPlayerById('rafael_soler'); // FH 99, Spin 99, Clay
+    const volkov = getPlayerById('aryna_volkov'); // Serve 95, Volley 62, Spin 72
+
+    // 1. Aufschlag-Unterschied > 25 km/h zwischen Aufschlag-Riese (Hargrove 99) und taktischer Sandspielerin (Kowalska 74)
+    const srvHargrove = computeShotVelocity({
+      origin: { x: 1.2, y: 3.04, z: 11.9 },
+      targetX: -2.2,
+      targetZ: -5.3,
+      shotType: 'serve',
+      power: 0.9,
+      timing: 'perfect',
+      timingOffset: 0,
+      profile: hargrove,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      serveNumber: 1,
+      rng: () => 0.5,
+    });
+    const srvKowalska = computeShotVelocity({
+      origin: { x: 1.2, y: 2.76, z: 11.9 },
+      targetX: -2.2,
+      targetZ: -5.3,
+      shotType: 'serve',
+      power: 0.9,
+      timing: 'perfect',
+      timingOffset: 0,
+      profile: kowalska,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      serveNumber: 1,
+      rng: () => 0.5,
+    });
+    expect(srvHargrove.speedKmh - srvKowalska.speedKmh).toBeGreaterThan(25);
+
+    // 2. Topspin-Unterschied > 35 % zwischen Rafael Soler auf Sand und Aryna Volkov auf Hartplatz
+    const fhSolerClay = computeShotVelocity({
+      origin: { x: -1.5, y: 1.0, z: 10.6 },
+      targetX: 2.8,
+      targetZ: -9.0,
+      shotType: 'topspin',
+      power: 0.85,
+      timing: 'perfect',
+      timingOffset: 0,
+      profile: soler,
+      surface: SURFACE_PHYSICS.clay,
+      staminaRatio: 1,
+      isForehand: true,
+      rng: () => 0.5,
+    });
+    const fhVolkovHard = computeShotVelocity({
+      origin: { x: 1.5, y: 1.0, z: 10.6 },
+      targetX: -2.8,
+      targetZ: -9.0,
+      shotType: 'topspin',
+      power: 0.85,
+      timing: 'perfect',
+      timingOffset: 0,
+      profile: volkov,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      rng: () => 0.5,
+    });
+    expect(fhSolerClay.spin.x).toBeGreaterThan(fhVolkovHard.spin.x * 1.35);
+
+    // 3. Heimatbelag-Bonus: Soler erzeugt auf Sand mehr Spin & Tempo als auf Rasen
+    const fhSolerGrass = computeShotVelocity({
+      origin: { x: -1.5, y: 1.0, z: 10.6 },
+      targetX: 2.8,
+      targetZ: -9.0,
+      shotType: 'topspin',
+      power: 0.85,
+      timing: 'perfect',
+      timingOffset: 0,
+      profile: soler,
+      surface: SURFACE_PHYSICS.grass,
+      staminaRatio: 1,
+      isForehand: true,
+      rng: () => 0.5,
+    });
+    expect(fhSolerClay.spin.x).toBeGreaterThan(fhSolerGrass.spin.x);
+    expect(fhSolerClay.speedKmh).toBeGreaterThanOrEqual(fhSolerGrass.speedKmh);
+
+    // 4. Netz-Spezialist (Hargrove 99) hat deutlich mehr Netz-Reichweite & weniger Streuung als Grundlinien-Powerhitter (Volkov 62)
+    expect(getNetContactReach(hargrove) - getNetContactReach(volkov)).toBeGreaterThanOrEqual(0.32);
+    expect(getMaxOverheadReachY(hargrove)).toBeLessThan(3.05);
+
+    const volleyHargrove = computeShotVelocity({
+      origin: { x: 0.5, y: 1.1, z: 3.3 },
+      targetX: -3.2,
+      targetZ: -6.5,
+      shotType: 'volley',
+      power: 0.78,
+      timing: 'good',
+      timingOffset: 0.1,
+      profile: hargrove,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      stretchPressure: 0.6,
+      rng: () => 0.95,
+    });
+    const volleyVolkov = computeShotVelocity({
+      origin: { x: 0.5, y: 1.1, z: 3.3 },
+      targetX: -3.2,
+      targetZ: -6.5,
+      shotType: 'volley',
+      power: 0.78,
+      timing: 'good',
+      timingOffset: 0.1,
+      profile: volkov,
+      surface: SURFACE_PHYSICS.hard,
+      staminaRatio: 1,
+      isForehand: true,
+      stretchPressure: 0.6,
+      rng: () => 0.95,
+    });
+    expect(Math.abs(volleyVolkov.actualTargetX - -3.2)).toBeGreaterThan(
+      Math.abs(volleyHargrove.actualTargetX - -3.2) * 1.5
     );
   });
 });

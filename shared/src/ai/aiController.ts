@@ -1,5 +1,10 @@
 import { COURT, PHYSICS } from '../constants.js';
-import { clamp, predictBallLanding } from '../physics/ballPhysics.js';
+import {
+  clamp,
+  getMaxOverheadReachY,
+  getNetContactReach,
+  predictBallLanding,
+} from '../physics/ballPhysics.js';
 import type {
   BallState,
   DifficultyLevel,
@@ -348,9 +353,11 @@ export class AIController {
       speedScale: trainingMode ? 0.85 : cfg.speedScale,
     };
 
-    // Realistische KI-Reichweite (skaliert beim Aufschlag-Return mit tacticalIQ)
+    // Realistische KI-Reichweite (am Netz strikt volley-abhängig & mit echtem Lob-Höhenlimit!)
     const distXZ = Math.hypot(ball.pos.x - aiPlayer.pos.x, ball.pos.z - aiPlayer.pos.z);
-    const baseAiReach = aiPlayer.atNet ? cfg.reachMeters + 0.18 : cfg.reachMeters;
+    const maxOverheadY = getMaxOverheadReachY(profile);
+    const netCap = Math.min(cfg.reachMeters, getNetContactReach(profile, 0.14));
+    const baseAiReach = aiPlayer.atNet ? netCap : cfg.reachMeters;
     const serveReachMult = lerp(0.86, 0.99, cfg.tacticalIQ);
     const aiReach = trainingMode
       ? PHYSICS.CONTACT_REACH_XZ
@@ -363,7 +370,7 @@ export class AIController {
       ball.bounces === 0 &&
       !ball.isServeBall &&
       ball.pos.y >= 0.45 &&
-      ball.pos.y <= PHYSICS.CONTACT_MAX_Y;
+      ball.pos.y <= maxOverheadY;
     const canGroundstroke =
       ball.bounces === 1 && ball.pos.y >= PHYSICS.CONTACT_MIN_Y && ball.pos.y <= 2.35;
     const canEarlyHalfVolley =
@@ -521,13 +528,41 @@ export class AIController {
     }
 
     const openSideX = opponent.pos.x >= 0 ? -1 : 1;
+    const oppPressingNet = opponent.atNet || Math.abs(opponent.pos.z) < 8.0;
+    const mySideSign = -oppSideSign;
+    const relBallX = (ball.pos.x - aiPlayer.pos.x) * mySideSign;
+    const isBackhand = profile.handedness === 'right' ? relBallX < -0.15 : relBallX > 0.15;
 
-    // Unter Druck -> untere Stufen spielen kurze Notbälle; Weltklasse/Legende neutralisieren tief & clever!
+    // Unter Druck -> gegen Netzspieler aktiv kontern (hoher Defensiv-Lob oder tiefer Passierschlag) statt Brusthöhen-Vorlage!
     if (underPressure) {
       const forcedErr =
         cfg.unforcedErrorRate + 0.14 * Math.pow(clamp(1 - cfg.tacticalIQ * 0.85, 0.08, 1), 1.3);
       const timing = this.pickTiming(rng, forcedErr, cfg.tacticalIQ * 0.7);
       const isForcedOut = rng() < forcedErr * 0.26;
+
+      if (oppPressingNet && !isForcedOut && rng() < 0.35 + cfg.tacticalIQ * 0.55) {
+        if (rng() < 0.58 + style.lobTendency * 0.25) {
+          return {
+            playerIndex: aiIndex,
+            targetX: openSideX * (0.9 + rng() * 1.6),
+            targetZ: oppSideSign * (9.8 + rng() * 1.3),
+            power: clamp(0.62 + cfg.tacticalIQ * 0.08, 0.56, 0.74),
+            shotType: 'lob',
+            timing,
+            timingOffset: timing === 'early' ? -0.45 : timing === 'late' ? 0.45 : 0,
+          };
+        }
+        return {
+          playerIndex: aiIndex,
+          targetX: openSideX * clamp(3.3 + cfg.tacticalIQ * 0.55, 3.0, 3.92),
+          targetZ: oppSideSign * (8.6 + rng() * 1.6),
+          power: clamp(lerp(0.66, 0.86, cfg.tacticalIQ) * cfg.powerScale, 0.52, 0.90),
+          shotType: 'topspin',
+          timing,
+          timingOffset: timing === 'early' ? -0.52 : timing === 'late' ? 0.52 : 0,
+        };
+      }
+
       const safeX = isForcedOut
         ? (rng() < 0.5 ? -1 : 1) * (COURT.SINGLES_HALF_WIDTH + 0.5)
         : clamp(
@@ -577,17 +612,24 @@ export class AIController {
         targetZ = oppSideSign * (4.8 + rng() * 3.0);
         power = clamp(0.76 * cfg.powerScale, 0.50, 0.95);
       }
-    } else if (opponent.atNet && rng() < cfg.tacticalIQ) {
-      if (rng() < style.lobTendency + 0.16) {
+    } else if (oppPressingNet && rng() < 0.56 + cfg.tacticalIQ * 0.42) {
+      // Konsequente Bestrafung von Netzstürmern: echter Lob über den Kopf oder messerscharfer Passierschlag!
+      const lobChance = clamp(
+        style.lobTendency + (Math.abs(opponent.pos.z) < 4.8 ? 0.32 : 0.16),
+        0.28,
+        0.70
+      );
+      if (rng() < lobChance) {
         shotType = 'lob';
-        targetX = openSideX * (1.5 + rng() * 1.6);
-        targetZ = oppSideSign * (10.1 + rng() * 1.05);
-        power = 0.64;
+        targetX = openSideX * (1.1 + rng() * 1.6);
+        targetZ = oppSideSign * (10.2 + rng() * 1.05);
+        power = clamp(0.62 + cfg.tacticalIQ * 0.08, 0.58, 0.72);
       } else {
-        shotType = rng() < 0.55 ? 'flat' : 'topspin';
-        targetX = openSideX * clamp(3.15 + cfg.tacticalIQ * 0.65 + rng() * 0.15, 2.8, 3.92);
-        targetZ = oppSideSign * (9.2 + rng() * 1.6);
-        power = clamp(0.92 * cfg.powerScale, 0.64, 1.0);
+        // Messerscharfer Longline- oder Cross-Passierschlag weit weg vom Netzspieler!
+        shotType = rng() < 0.52 ? 'flat' : 'topspin';
+        targetX = openSideX * clamp(3.42 + cfg.tacticalIQ * 0.52 + rng() * 0.12, 3.15, 3.98);
+        targetZ = oppSideSign * (8.8 + rng() * 2.1);
+        power = clamp(0.95 * cfg.powerScale, 0.68, 1.0);
       }
     } else if (canAttack) {
       // Kompromisslose Bestrafung offener Ecken, kurzer Bälle & geladener Weapon-Shots!
@@ -601,7 +643,14 @@ export class AIController {
       const attackSign = goWrongFoot ? Math.sign(opponent.pos.x) || openSideX : openSideX;
       const sharpAngle = isShortBall && !goWrongFoot ? 0.25 : 0;
 
-      shotType = rng() < 0.45 + style.aggression * 0.25 ? 'flat' : 'topspin';
+      // Archetyp-treuer Angriff: Topspin-Spezialisten peitschen Topspin, Power-Baseliner knallen Flat!
+      const flatPref =
+        profile.archetype === 'topspin_specialist'
+          ? 0.12
+          : profile.archetype === 'baseliner_power'
+            ? 0.72
+            : 0.45 + style.aggression * 0.22;
+      shotType = rng() < flatPref ? 'flat' : 'topspin';
       targetX =
         attackSign *
         clamp(2.85 + cfg.tacticalIQ * 0.92 + sharpAngle + (rng() - 0.35) * 0.35, 2.5, 3.92);
@@ -609,18 +658,32 @@ export class AIController {
       power = clamp((0.86 + cfg.tacticalIQ * 0.14) * cfg.powerScale, 0.66, 1.0);
     } else {
       const r = rng();
+      // Einhändige Slice-Künstler (z. B. Steffi Berger, Roger Valmont) nutzen auf der Rückhand gezielt ihren flachen Slice!
+      const oneHandedBhSliceChance =
+        isBackhand && profile.backhandStyle === 'one-handed'
+          ? profile.attributes.backhand < 80
+            ? 0.56
+            : 0.38
+          : style.spinUsage * 0.18;
+
       if (r < style.dropShotTendency * 0.32 * cfg.tacticalIQ && Math.abs(opponent.pos.z) > 10.4) {
         shotType = 'dropshot';
         targetX = openSideX * (2.2 + rng() * 1.3);
         targetZ = oppSideSign * (2.5 + rng() * 1.3);
         power = 0.34;
-      } else if (r < style.spinUsage * 0.20) {
+      } else if (r < oneHandedBhSliceChance) {
         shotType = 'slice';
-        targetX = openSideX * (2.4 + rng() * 1.25 * cfg.tacticalIQ);
-        targetZ = oppSideSign * (8.4 + rng() * 2.1);
-        power = clamp(0.64 * cfg.powerScale, 0.44, 0.86);
+        targetX = openSideX * (2.5 + rng() * 1.25 * cfg.tacticalIQ);
+        targetZ = oppSideSign * (8.5 + rng() * 2.1);
+        power = clamp(0.66 * cfg.powerScale, 0.46, 0.88);
       } else {
-        shotType = rng() < style.spinUsage ? 'topspin' : 'flat';
+        const topspinPref =
+          profile.archetype === 'topspin_specialist'
+            ? 0.94
+            : profile.archetype === 'baseliner_power'
+              ? 0.34
+              : style.spinUsage;
+        shotType = rng() < topspinPref ? 'topspin' : 'flat';
         if (style.preferredPattern === 'deep_middle') {
           targetX = openSideX * (1.45 + rng() * 1.9 * cfg.tacticalIQ);
           targetZ = oppSideSign * (9.5 + rng() * 1.55);

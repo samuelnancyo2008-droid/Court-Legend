@@ -7,6 +7,8 @@ import {
   computeShotVelocity,
   generateTrajectoryPreview,
   getLocationById,
+  getMaxOverheadReachY,
+  getNetContactReach,
   getPlayerById,
   predictBallLanding,
   type MatchConfig,
@@ -402,14 +404,16 @@ export class MatchController {
     }
 
     // 2. Rally-Schlag: Sofort ausführen wenn Ball in Schlagweite, sonst intelligent puffern!
+    // Am Netz ist der Puffer kürzer (blitzschnelle Reflexe statt blindes Vorab-Wischen)
     if (phase === 'rally') {
       const hitCheck = this.tryExecuteRallyShot(payload, false);
       if (!hitCheck) {
         const now = performance.now();
+        const bufferMs = this.localAtNetGoal ? 260 : 400;
         this.queuedSwipe = {
           payload,
           createdAt: now,
-          expiresAt: now + 400,
+          expiresAt: now + bufferMs,
         };
       }
     }
@@ -424,33 +428,41 @@ export class MatchController {
     // Ball muss zu uns fliegen oder auf unserer Hälfte sein
     if (ballPos.z < -0.15 && ballVel.z < 0.2) return false;
 
+    const localProf = getPlayerById(this.activeConfig?.playerIds[this.localSlot] ?? 'carlos_valera');
+    // Hohe Lobs über den Kopf können nicht einfach aus 4m Höhe gesmasht werden!
+    if (ballPos.y > getMaxOverheadReachY(localProf)) return false;
+
     const pX = this.localPredictedX;
     const pZ = this.localPredictedZ;
     const distXZ = Math.hypot(ballPos.x - pX, ballPos.z - pZ);
-    const maxReach = (this.localAtNetGoal ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.34;
-
-    if (ballPos.z < 0 || distXZ > maxReach) return false;
 
     // Beim Aufschlag-Return erst nach dem 1. Aufprall schlagen
     const isServeBall = this.mode === 'offline' ? this.sim?.ball.isServeBall : this.latestOnlineSnap?.ball.isServeBall;
     const bounces = this.mode === 'offline' ? this.sim?.ball.bounces ?? 0 : this.latestOnlineSnap?.ball.bounces ?? 0;
     if (isServeBall && bounces === 0) return false;
 
+    const isVolleyContact = bounces === 0 && (this.localAtNetGoal || Math.abs(pZ) < 6.1);
+    const maxReach = isVolleyContact
+      ? getNetContactReach(localProf, 0.12)
+      : PHYSICS.CONTACT_REACH_XZ + 0.34;
+
+    if (ballPos.z < 0 || distXZ > maxReach) return false;
+
     // Idealer Treffpunkt leicht vor dem Körper
     const idealZ = pZ - 0.55;
 
     // Bei gepuffertem Swipe warten wir kurz auf das Trefferfenster statt extrem früh abzubrechen
-    if (isBuffered && ballVel.z > 0.5 && ballPos.z < idealZ - 0.50) {
+    if (isBuffered && ballVel.z > 0.5 && ballPos.z < idealZ - (isVolleyContact ? 0.35 : 0.50)) {
       const timeLeftMs = this.queuedSwipe ? this.queuedSwipe.expiresAt - performance.now() : 0;
       if (timeLeftMs > 55) {
         return false;
       }
     }
 
-    // Anspruchsvolleres Timing-Fenster (besonders gegen schnelle 1. Aufschläge & harte Angriffe)
+    // Anspruchsvolleres Timing-Fenster (besonders am Netz und gegen schnelle 1. Aufschläge)
     const incomingSpeedXZ = Math.hypot(ballVel.x, ballVel.z);
     const isHardServeReturn = Boolean(isServeBall) && incomingSpeedXZ > 22;
-    const timingDivisor = isHardServeReturn ? 1.65 : 2.05;
+    const timingDivisor = isVolleyContact ? 1.45 : isHardServeReturn ? 1.65 : 2.05;
     const timingOffset = clamp((ballPos.z - idealZ) / timingDivisor, -1, 1);
     const timing = evaluateTiming(timingOffset);
 
@@ -900,8 +912,14 @@ export class MatchController {
       this.lastTrackedIncomingHitter = lastHitter;
 
       const incomingSpd = Math.hypot(ballVel.x, ballVel.z);
+      const localProf = getPlayerById(this.activeConfig?.playerIds[this.localSlot] ?? 'carlos_valera');
       if (isServeIncoming && incomingSpd > 23) {
         this.reactionTimer = clamp(0.16 + (incomingSpd - 23) * 0.0045, 0.16, 0.23);
+      } else if (this.localAtNetGoal) {
+        // Am Netz sind Reflexe knapp: gute Volley-Spieler reagieren schneller, Grundlinienspieler langsamer
+        const volleyReflex = clamp((localProf.attributes.volley - 62) / 37, 0, 1);
+        const paceNetDelay = incomingSpd > 24 ? clamp((incomingSpd - 24) * 0.004, 0, 0.05) : 0;
+        this.reactionTimer = 0.19 - volleyReflex * 0.065 + paceNetDelay;
       } else {
         const localVelX =
           this.mode === 'offline'
@@ -947,8 +965,13 @@ export class MatchController {
     };
     const pred = predictBallLanding(simBall, loc.physics, 2.2);
 
-    // Wenn wir am Netz stehen und der Ball hoch über uns gelobbt wird -> automatisch nach hinten laufen!
-    if (this.localAtNetGoal && pred.peakHeight > 4.2 && pred.bouncePos.z > 7.5) {
+    // Wenn wir am Netz stehen und ein echter hoher Lob kommt -> erst nach erkennbarem Steigen zurücklaufen (kein Frame-0-Cheat!)
+    if (
+      this.localAtNetGoal &&
+      pred.peakHeight > 3.6 &&
+      pred.bouncePos.z > 7.2 &&
+      (ballPos.y > 2.35 || ballPos.z > -3.5)
+    ) {
       this.localAtNetGoal = false;
       this.onlineLocalRushNet = false;
       this.hooks.onToast('LOB · ZURÜCK', 'warn');

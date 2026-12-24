@@ -327,6 +327,23 @@ export function stepBallPhysics(
 }
 
 /**
+ * Berechnet die volley-abhängige Netz-Reichweite eines Spielers:
+ * Reine Grundlinienspieler (Volley ~62) haben ~1,58 m, echte Netz-Legenden (Volley 99) ~1,94 m.
+ */
+export function getNetContactReach(profile: PlayerProfile, extraTolerance = 0.16): number {
+  const volleyBonus = clamp((profile.attributes.volley - 62) / 37, 0, 1) * 0.36;
+  return PHYSICS.CONTACT_REACH_NET_XZ + extraTolerance + volleyBonus;
+}
+
+/**
+ * Physikalische maximale Overhead-Treffhöhe am Netz (~2,72–2,92 m):
+ * Höhere taktische Lobs fliegen unberührbar über den Netzspieler hinweg!
+ */
+export function getMaxOverheadReachY(profile: PlayerProfile): number {
+  return 2.62 + (profile.visuals.heightScale - 1.0) * 1.4 + (profile.attributes.volley / 100) * 0.24;
+}
+
+/**
  * Ballistischer Shot-Solver: Berechnet aus der gewischten Zielkoordinate, Schlagart,
  * Timing und Spielerattributen die exakte 3D-Startgeschwindigkeit und den Spin.
  */
@@ -350,7 +367,13 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
 
   const attrs = profile.attributes;
   const clampedPower = clamp(power, 0.25, 1.0);
-  const staminaFactor = 0.84 + 0.16 * clamp(staminaRatio, 0, 1);
+  const staminaFactor = 0.74 + 0.26 * clamp(staminaRatio, 0, 1);
+
+  // Heimatbelag-Meisterschaft: Spieler sind auf ihrem Lieblingsbelag spürbar giftiger & präziser!
+  const onFavoriteSurface = profile.favoriteSurface === surface.type;
+  const homePaceMult = onFavoriteSurface ? 1.035 : 1.0;
+  const homeSpinMult = onFavoriteSurface ? 1.06 : 1.0;
+  const homeSpreadMult = onFavoriteSurface ? 0.90 : 1.0;
 
   // Relevantes Attribut je Schlagart
   let stat = 80;
@@ -358,8 +381,9 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
   else if (shotType === 'volley' || shotType === 'smash') stat = attrs.volley;
   else stat = isForehand ? attrs.forehand : attrs.backhand;
 
-  const statScale = 0.72 + Math.pow(stat / 100, 1.45) * 0.46; // Spürbare Spreizung zwischen 80 (~1.05) und 97 (~1.16)
-  const spinScale = 0.72 + (attrs.spinPrecision / 100) * 0.52;
+  // Stark spürbare Attribut-Spreizung (~32% Tempo- und ~50% Spin-Unterschied zwischen Schwäche und 99er-Waffe!)
+  const statScale = 0.58 + Math.pow(stat / 100, 1.85) * 0.64;
+  const spinScale = (0.36 + Math.pow(attrs.spinPrecision / 100, 1.85) * 1.16) * homeSpinMult;
 
   // Risiko-Belohnung an den Linien: Riskante schnelle Linien-Swipes belohnen gutes Timing,
   // erhöhen aber bei ungenauem Timing das echte Aus-/Netz-Risiko!
@@ -369,37 +393,37 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
   const isRiskyLineShot = lineProximity > 0.84 && clampedPower > 0.78 && shotType !== 'lob';
   const riskRewardPace = isRiskyLineShot && (timing === 'perfect' || timing === 'good') ? 1.05 : 1.0;
 
-  // Signature-Weapon-Bonus (starke Attribute >= 93) + geladener 3-Schlag-Momentum-Weapon-Shot!
+  // Exklusive Signature-Weapons (nur echte 95+ Paradewaffen) + 3-Schlag-Momentum-Weapon-Shot!
   const isSignatureWeapon =
-    stat >= 93 &&
+    stat >= 95 &&
     (timing === 'perfect' || timing === 'good') &&
     shotType !== 'lob' &&
     shotType !== 'dropshot';
-  const baseWeaponSpeed = isSignatureWeapon ? (timing === 'perfect' ? 1.11 : 1.06) : 1.0;
+  const baseWeaponSpeed = isSignatureWeapon ? (timing === 'perfect' ? 1.12 : 1.07) : 1.0;
   const momentumSpeed = weaponCharged ? 1.15 : 1.0;
   const weaponSpeedBoost = baseWeaponSpeed * momentumSpeed * riskRewardPace;
-  const weaponSpinBoost = (isSignatureWeapon ? 1.18 : 1.0) * (weaponCharged ? 1.24 : 1.0);
+  const weaponSpinBoost = (isSignatureWeapon ? 1.20 : 1.0) * (weaponCharged ? 1.24 : 1.0);
 
-  // Timing-Qualität beeinflusst Genauigkeit und Power (ausgewogen & mit Linien-Risiko)
+  // Timing-Qualität beeinflusst Genauigkeit und Power (Präzision streut jetzt spürbar je Spieler!)
+  const precisionSpreadFactor = clamp(1.36 - attrs.spinPrecision / 100, 0.34, 0.78) * homeSpreadMult;
   let timingPowerMult = 1.0;
   let spreadMeters = 0.14;
   if (timing === 'perfect') {
     timingPowerMult = 1.06;
-    spreadMeters = 0.06 * (1.25 - attrs.spinPrecision / 100);
+    spreadMeters = 0.065 * precisionSpreadFactor;
   } else if (timing === 'good') {
     timingPowerMult = 1.0;
-    spreadMeters = 0.24 * (1.25 - attrs.spinPrecision / 100);
+    spreadMeters = 0.25 * precisionSpreadFactor;
   } else {
-    timingPowerMult = 0.90;
-    spreadMeters = (isRiskyLineShot ? 0.84 : 0.58) * (1.25 - attrs.spinPrecision / 100);
+    timingPowerMult = 0.89;
+    spreadMeters = (isRiskyLineShot ? 0.88 : 0.60) * precisionSpreadFactor;
   }
 
   if (weaponCharged) {
     spreadMeters *= 0.65;
   }
 
-  // Realistischer Return-Druck gegen schnelle 1. Aufschläge & gestreckte Schläge aus dem vollen Lauf:
-  // Aggressives Vollgas-Wischen an die Linie streut spürbar stärker als ein kontrollierter neutraler Ball!
+  // Realistischer Return-Druck gegen schnelle 1. Aufschläge & gestreckte Schläge / harte Passierschläge am Netz
   let returnPaceMult = 1.0;
   if (returningFastServe) {
     returnPaceMult = 0.86;
@@ -408,8 +432,14 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
 
   const stretch = shotType === 'serve' ? 0 : clamp(stretchPressure, 0, 1);
   if (stretch > 0.05) {
-    returnPaceMult *= 1 - stretch * 0.14;
-    spreadMeters *= 1 + stretch * (isRiskyLineShot ? 0.85 : 0.35);
+    returnPaceMult *= 1 - stretch * 0.16;
+    spreadMeters *= 1 + stretch * (isRiskyLineShot ? 0.90 : 0.38);
+  }
+
+  // Am Netz zählen Volley-Skill und Druck massiv: schwache Volley-Spieler streuen deutlich stärker!
+  if (shotType === 'volley' || shotType === 'smash') {
+    const volleyDeficit = clamp((92 - attrs.volley) / 32, 0, 1);
+    spreadMeters *= 1 + volleyDeficit * 0.95 + stretch * (0.65 + volleyDeficit * 0.70);
   }
 
   // Bei frühem/spätem Timing verzieht der Schlag moderat statt extrem
@@ -439,71 +469,98 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
 
   switch (shotType) {
     case 'serve': {
-      const baseServe = serveNumber === 1 ? 39.8 : 30.5;
+      const baseServe = serveNumber === 1 ? 33.8 : 27.6;
       desiredFlightSpeed =
-        baseServe * (0.82 + clampedPower * 0.28) * statScale * baseWeaponSpeed * timingPowerMult;
-      spinX = (serveNumber === 1 ? 52 : 76) * spinScale; // Realistischer Topspin-Drop & Kick-Spin
-      spinY = (profile.handedness === 'left' ? -24 : 24) * (serveNumber === 1 ? 0.65 : 1.0) * spinScale;
-      minNetClearance = serveNumber === 1 ? 0.11 : 0.34;
+        baseServe *
+        (0.80 + clampedPower * 0.30) *
+        statScale *
+        baseWeaponSpeed *
+        timingPowerMult *
+        homePaceMult;
+      // Kräftigerer Topspin-Dip bei schnellen Aufschlägen, damit 200–215 km/h Bomben sauber ins Feld fallen!
+      const serveSpinBonus = Math.max(0, attrs.serve - 72) * 1.45;
+      spinX = (serveNumber === 1 ? 78 + serveSpinBonus : 90) * spinScale;
+      spinY = (profile.handedness === 'left' ? -28 : 26) * (serveNumber === 1 ? 0.72 : 1.05) * spinScale;
+      minNetClearance = serveNumber === 1 ? 0.055 : 0.26;
       break;
     }
     case 'topspin': {
       desiredFlightSpeed =
-        (19.2 + clampedPower * 14.5) *
+        (19.2 + clampedPower * 15.2) *
         statScale *
         weaponSpeedBoost *
         staminaFactor *
         timingPowerMult *
-        returnPaceMult;
-      spinX = (50 + clampedPower * 34) * spinScale * weaponSpinBoost;
-      spinY = 0;
-      minNetClearance = 0.54;
+        returnPaceMult *
+        homePaceMult;
+      const specialistTopspin = profile.archetype === 'topspin_specialist' ? 1.10 : 1.0;
+      spinX = (64 + clampedPower * 44) * spinScale * weaponSpinBoost * specialistTopspin;
+      spinY = profile.handedness === 'left' && isForehand ? -14 * spinScale : 0;
+      minNetClearance = 0.20;
       break;
     }
     case 'flat': {
       desiredFlightSpeed =
-        (22.2 + clampedPower * 15.5) *
+        (22.4 + clampedPower * 16.4) *
         statScale *
         weaponSpeedBoost *
         staminaFactor *
         timingPowerMult *
-        returnPaceMult;
-      spinX = 18 * spinScale * weaponSpinBoost;
+        returnPaceMult *
+        homePaceMult;
+      spinX = 24 * spinScale * weaponSpinBoost;
       spinY = 0;
-      minNetClearance = 0.24;
+      minNetClearance = 0.14;
       break;
     }
     case 'slice': {
       desiredFlightSpeed =
-        (16.5 + clampedPower * 9.5) * statScale * staminaFactor * timingPowerMult * returnPaceMult;
-      spinX = -(42 + clampedPower * 22) * spinScale; // Backspin trägt den Ball flach
-      spinY = (isForehand ? 14 : -14) * handedSign * spinScale;
-      minNetClearance = 0.30;
+        (16.2 + clampedPower * 9.5) *
+        statScale *
+        staminaFactor *
+        timingPowerMult *
+        returnPaceMult *
+        homePaceMult;
+      spinX = -(44 + clampedPower * 24) * spinScale; // Backspin trägt den Ball flach
+      spinY = (isForehand ? 15 : -15) * handedSign * spinScale;
+      minNetClearance = 0.28;
       break;
     }
     case 'lob': {
-      desiredFlightSpeed = (13.0 + clampedPower * 4.5) * statScale;
-      spinX = 34 * spinScale;
+      desiredFlightSpeed = (12.6 + clampedPower * 4.2) * statScale;
+      spinX = 36 * spinScale;
       spinY = 0;
-      minNetClearance = 3.65; // Fliegt hoch über den Netzspieler!
+      minNetClearance = 4.15; // Fliegt zuverlässig über den Netzspieler (> 2,95 m)!
       break;
     }
     case 'dropshot': {
-      desiredFlightSpeed = (10.5 + clampedPower * 4.2) * statScale;
-      spinX = -68 * spinScale; // Starker Rückwärtsdrall bremst direkt hinter dem Netz
+      desiredFlightSpeed = (10.4 + clampedPower * 4.0) * statScale;
+      spinX = -72 * spinScale; // Starker Rückwärtsdrall bremst direkt hinter dem Netz
       spinY = 8 * strokeSign;
       minNetClearance = 0.42;
       break;
     }
     case 'volley': {
-      desiredFlightSpeed = (17.5 + clampedPower * 10.5) * statScale * timingPowerMult;
-      spinX = -22 * spinScale; // Kompakter Unterschnitt-Block
+      desiredFlightSpeed =
+        (15.2 + clampedPower * 9.6) *
+        statScale *
+        staminaFactor *
+        timingPowerMult *
+        returnPaceMult *
+        homePaceMult;
+      spinX = -24 * spinScale; // Kompakter Unterschnitt-Block
       spinY = 0;
-      minNetClearance = 0.26;
+      minNetClearance = timing === 'early' || timing === 'late' ? 0.14 : 0.28;
       break;
     }
     case 'smash': {
-      desiredFlightSpeed = (28.0 + clampedPower * 15.0) * statScale * timingPowerMult;
+      desiredFlightSpeed =
+        (25.5 + clampedPower * 14.5) *
+        statScale *
+        staminaFactor *
+        timingPowerMult *
+        returnPaceMult *
+        homePaceMult;
       spinX = 24 * spinScale;
       spinY = 0;
       minNetClearance = 0.22;
@@ -522,14 +579,15 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
   } else if (shotType === 'dropshot') {
     flightTime = clamp(distXZ / 11.8, 0.78, 1.35);
   } else if (shotType === 'serve') {
-    flightTime = clamp(distXZ / desiredFlightSpeed, 0.33, 0.80);
+    flightTime = clamp(distXZ / desiredFlightSpeed, 0.26, 0.85);
   } else {
-    flightTime = clamp(flightTime, 0.36, 1.45);
+    flightTime = clamp(flightTime, 0.30, 1.48);
   }
 
   // Effektive vertikale Beschleunigung inkl. Magnus-Topspin/Slice
   const avgSpeed = distXZ / flightTime;
-  const dragBoost = 1 + PHYSICS.AIR_DRAG * surface.airDragScale * avgSpeed * flightTime * 0.48;
+  const dragBoostScale = shotType === 'serve' ? 0.32 : 0.48;
+  const dragBoost = 1 + PHYSICS.AIR_DRAG * surface.airDragScale * avgSpeed * flightTime * dragBoostScale;
   const effGravity = PHYSICS.GRAVITY + spinX * avgSpeed * PHYSICS.MAGNUS_COEFF;
 
   // Seitenabweichung durch Sidespin vorkompensieren, damit Ziel weiterhin stimmt
@@ -568,7 +626,8 @@ export function computeShotVelocity(params: ShotSolveParams): SolvedShot {
       const newFlightTime = clamp(Math.sqrt(Math.max(0.16, requiredTimeSq)), flightTime, 2.25);
 
       const newAvgSpeed = distXZ / newFlightTime;
-      const newDrag = 1 + PHYSICS.AIR_DRAG * surface.airDragScale * newAvgSpeed * newFlightTime * 0.48;
+      const newDrag =
+        1 + PHYSICS.AIR_DRAG * surface.airDragScale * newAvgSpeed * newFlightTime * dragBoostScale;
       const newEffG = PHYSICS.GRAVITY + spinX * newAvgSpeed * PHYSICS.MAGNUS_COEFF;
 
       const nvx = ((compX - origin.x) / newFlightTime) * newDrag;

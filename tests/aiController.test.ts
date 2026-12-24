@@ -222,8 +222,8 @@ describe('Offline-KI, Roster & Locations', () => {
     });
     expect(ok).toBe(true);
     expect(sim.players[0].momentum).toBe(1);
-    expect(sim.score.stats[0].maxServeKmh).toBeGreaterThanOrEqual(165);
-    expect(sim.score.stats[0].maxServeKmh).toBeLessThanOrEqual(215);
+    expect(sim.score.stats[0].maxServeKmh).toBeGreaterThanOrEqual(175);
+    expect(sim.score.stats[0].maxServeKmh).toBeLessThanOrEqual(228);
 
     // Sicherstellen, dass dieser harte 1. Aufschlag physikalisch GÜLTIG im Aufschlagfeld landet (kein Netz/Aus!)
     let bouncedIn = false;
@@ -332,5 +332,53 @@ describe('Offline-KI, Roster & Locations', () => {
       moveTargetZ = dec.move.targetZ;
     }
     expect(moveTargetZ).toBeLessThan(-8.0);
+  });
+
+  it('verhindert unmögliche Smashes auf hohe Lobs über dem Netzspieler und zeigt echte Sprint-Unterschiede', () => {
+    const sim = new MatchSimulation(
+      {
+        mode: 'offline_quick',
+        format: 'first_to_7',
+        locationId: 'london_grass',
+        playerIds: ['carlos_valera', 'aryna_volkov'],
+        difficulty: 'pro',
+      },
+      () => 0.5
+    );
+
+    // 1. Hoher Lob bei y = 3.65 m direkt über dem Netzspieler -> darf NICHT gesmasht werden!
+    sim.phase = 'rally';
+    sim.players[0].pos = { x: 0, y: 0, z: 3.35 };
+    sim.players[0].atNet = true;
+    sim.ball.active = true;
+    sim.ball.pos = { x: 0.2, y: 3.65, z: 3.3 };
+    sim.ball.vel = { x: 0, y: 0.5, z: 12 };
+    sim.ball.bounces = 0;
+    sim.ball.isServeBall = false;
+    sim.ball.lastHitter = 1;
+
+    const smashedHighLob = sim.applyShotCommand({
+      playerIndex: 0,
+      targetX: 2.5,
+      targetZ: -8.0,
+      power: 0.9,
+      shotType: 'smash',
+      timing: 'perfect',
+      timingOffset: 0,
+    });
+    expect(smashedHighLob).toBe(false);
+
+    // 2. Laufgeschwindigkeits-Unterschied auf neutralem Belag (Rasen): Carlos Valera (Speed 99) vs. Aryna Volkov (Speed 73)
+    sim.players[0].atNet = false;
+    sim.players[0].pos = { x: -3.5, y: 0, z: 11.5 };
+    sim.players[1].pos = { x: -3.5, y: 0, z: -11.5 };
+    sim.applyMoveCommand({ playerIndex: 0, targetX: 6.5, targetZ: 11.5, rushNet: false });
+    sim.applyMoveCommand({ playerIndex: 1, targetX: 6.5, targetZ: -11.5, rushNet: false });
+    for (let i = 0; i < 40; i++) {
+      sim.step(PHYSICS.FIXED_DT);
+    }
+    const distValera = sim.players[0].pos.x - -3.5;
+    const distVolkov = sim.players[1].pos.x - -3.5;
+    expect(distValera).toBeGreaterThan(distVolkov * 1.15);
   });
 });

@@ -6,6 +6,8 @@ import {
   computeShotVelocity,
   createInitialBall,
   evaluateHawkEyeCall,
+  getMaxOverheadReachY,
+  getNetContactReach,
   isPointInServiceBox,
   isPointInSinglesCourt,
   stepBallPhysics,
@@ -259,11 +261,18 @@ export class MatchSimulation {
       this.score.server === cmd.playerIndex
     ) {
       if (this.phase === 'serve_ready') {
-        // Komfortabler Direkt-Swipe: wirft und schlägt direkt aus optimaler Höhe
+        // Komfortabler Direkt-Swipe: wirft und schlägt aus spielerspezifischer Profi-Treffhöhe (Größe & Aufschlag-Skill!)
         const sign = cmd.playerIndex === 0 ? 1 : -1;
+        const playerServeY = clamp(
+          PHYSICS.SERVE_OPTIMAL_Y +
+            (profile.visuals.heightScale - 1.0) * 1.4 +
+            (profile.attributes.serve - 85) * 0.008,
+          2.74,
+          3.10
+        );
         this.ball.pos = {
           x: p.pos.x,
-          y: PHYSICS.SERVE_OPTIMAL_Y,
+          y: playerServeY,
           z: p.pos.z - 0.35 * sign,
         };
       }
@@ -350,9 +359,17 @@ export class MatchSimulation {
     if (sign > 0 && this.ball.pos.z < -0.2) return false;
     if (sign < 0 && this.ball.pos.z > 0.2) return false;
 
-    // Reichweiten-Prüfung (faire, realistische Mobile-Reichweite – scharfe Winkel werden echte Winner!)
+    // Physikalische Höhen-Prüfung: Taktische Lobs (> ~2,75–2,92 m) fliegen unberührbar über den Netzspieler!
+    const maxOverheadY = getMaxOverheadReachY(profile);
+    if (this.ball.pos.y > maxOverheadY) return false;
+
+    // Reichweiten-Prüfung: Am Netz eng & volley-abhängig (~1,58–1,94 m), an der Grundlinie ~2,28 m
+    const isNearNet = Math.abs(p.pos.z) < 6.1 || p.atNet;
+    const isVolleyContact = this.ball.bounces === 0 && isNearNet;
     const distXZ = Math.hypot(this.ball.pos.x - p.pos.x, this.ball.pos.z - p.pos.z);
-    const maxReach = (p.atNet ? PHYSICS.CONTACT_REACH_NET_XZ : PHYSICS.CONTACT_REACH_XZ) + 0.40;
+    const maxReach = isVolleyContact
+      ? getNetContactReach(profile, 0.16)
+      : PHYSICS.CONTACT_REACH_XZ + 0.40;
     if (distXZ > maxReach) return false;
 
     // Return beim Aufschlag darf nicht als Volley vor dem ersten Absprung geschlagen werden
@@ -360,18 +377,32 @@ export class MatchSimulation {
       return false;
     }
 
-    // Symmetrischer Defensiv-/Stretch-Druck (Laufgeschwindigkeit, Reichweiten-Spagat, gegnerisches Tempo)
+    // Symmetrischer Defensiv-/Stretch-Druck + echter Netz-Druck gegen tiefe/schnelle Passierschläge
     const incomingSpeedXZ = Math.hypot(this.ball.vel.x, this.ball.vel.z);
     const runSpeed = Math.hypot(p.vel.x, p.vel.z);
     const reachRatio = clamp(distXZ / Math.max(0.5, maxReach), 0, 1);
     const reachStretch = clamp((reachRatio - 0.68) / 0.32, 0, 1);
     const runStretch = clamp((runSpeed - 5.2) / 3.4, 0, 1);
     const paceStretch = clamp((incomingSpeedXZ - 33) / 10, 0, 1);
-    const stretchPressure = clamp(
+    const baseStretch = clamp(
       Math.max(reachStretch * 0.85, runStretch * 0.65) + paceStretch * 0.32,
       0,
       1
     );
+
+    const lowVolleyStress =
+      isVolleyContact && this.ball.pos.y < 0.88
+        ? clamp((0.88 - this.ball.pos.y) / 0.55, 0, 1)
+        : 0;
+    const fastPassStress =
+      isVolleyContact && incomingSpeedXZ > 24 ? clamp((incomingSpeedXZ - 24) / 14, 0, 1) : 0;
+    const volleySkillWeakness = isVolleyContact
+      ? clamp((90 - profile.attributes.volley) / 30, 0, 1)
+      : 0;
+    const netPressure = isVolleyContact
+      ? clamp(lowVolleyStress * 0.65 + fastPassStress * 0.55 + volleySkillWeakness * 0.30, 0, 0.95)
+      : 0;
+    const stretchPressure = clamp(Math.max(baseStretch, netPressure), 0, 1);
 
     // Vorhand oder Rückhand bestimmen (abhängig von Händigkeit & Spieler-Orientierung)
     const relX = (this.ball.pos.x - p.pos.x) * sign;
@@ -379,8 +410,7 @@ export class MatchSimulation {
 
     // Effektive Schlagart bestimmen (Am Netz -> Volley oder Smash!)
     let effectiveShot: ShotType = cmd.shotType;
-    const isNearNet = Math.abs(p.pos.z) < 6.1 || p.atNet;
-    if (this.ball.bounces === 0 && isNearNet) {
+    if (isVolleyContact) {
       if (this.ball.pos.y >= PHYSICS.SMASH_MIN_Y && cmd.shotType !== 'lob') {
         effectiveShot = 'smash';
       } else if (cmd.shotType !== 'lob' && cmd.shotType !== 'dropshot') {
@@ -442,7 +472,8 @@ export class MatchSimulation {
     this.ball.peakHeight = this.ball.pos.y;
 
     p.swingCooldown = 0.34;
-    const staminaCost = (1.8 + cmd.power * 2.1) * (1.28 - profile.attributes.stamina / 160);
+    const staminaCost =
+      (1.8 + cmd.power * 2.2) * (1.45 - (profile.attributes.stamina / 100) * 0.95);
     p.stamina = Math.max(5, p.stamina - staminaCost);
 
     // Passende 3D-Animation wählen
@@ -676,9 +707,13 @@ export class MatchSimulation {
     const dz = p.targetPos.z - p.pos.z;
     const dist = Math.hypot(dx, dz);
 
-    // Maximale Laufgeschwindigkeit abhängig von Speed-Attribut, Ausdauer & KI-Speed-Skalierung
-    const staminaMult = 0.78 + 0.22 * (p.stamina / p.maxStamina);
-    const maxSpeed = (5.4 + (profile.attributes.speed / 100) * 3.1) * staminaMult * p.speedScale;
+    // Maximale Laufgeschwindigkeit mit klarer Spieler-Spreizung (~20%), Heimatbelag-Bonus & Netz-Seitendämpfung
+    const onFavoriteSurface = profile.favoriteSurface === surface.type;
+    const staminaMult = 0.72 + 0.28 * (p.stamina / p.maxStamina);
+    const baseSpeed = 4.55 + Math.pow(profile.attributes.speed / 100, 1.4) * 4.45;
+    const homeFootworkMult = onFavoriteSurface ? 1.04 : 1.0;
+    const netLateralMult = p.atNet ? 0.74 + (profile.attributes.volley / 100) * 0.14 : 1.0;
+    const maxSpeed = baseSpeed * staminaMult * homeFootworkMult * netLateralMult * p.speedScale;
 
     let desiredVx = 0;
     let desiredVz = 0;
@@ -688,8 +723,9 @@ export class MatchSimulation {
       desiredVz = (dz / dist) * speed;
     }
 
-    // Belagabhängige Bodenhaftung & Rutschverhalten (Sand rutscht spürbar bei Richtungswechsel!)
-    const accelRate = (14.5 * surface.playerFriction) / (1 + surface.slideFactor * 0.45);
+    // Belagabhängige Bodenhaftung & Rutschverhalten (Heimatbelag verbessert Traktion spürbar!)
+    const frictionMult = onFavoriteSurface ? 1.08 : 1.0;
+    const accelRate = (14.5 * surface.playerFriction * frictionMult) / (1 + surface.slideFactor * 0.45);
     const prevSpeed = Math.hypot(p.vel.x, p.vel.z);
     const velDot =
       prevSpeed > 2.4 && dist > 0.2
@@ -714,12 +750,12 @@ export class MatchSimulation {
       p.pos.z = clamp(p.pos.z + p.vel.z * dt, -COURT.MAX_PLAYER_Z, -COURT.MIN_NET_Z);
     }
 
-    // Ausdauer-Verbrauch beim Sprinten
+    // Ausdauer-Verbrauch beim Sprinten (starke Spreizung zwischen Stamina 79 und 99!)
     const curSpeed = Math.hypot(p.vel.x, p.vel.z);
     if (this.phase === 'rally' && curSpeed > 4.2) {
       p.stamina = Math.max(
         5,
-        p.stamina - dt * 1.45 * (1.25 - profile.attributes.stamina / 150)
+        p.stamina - dt * 1.9 * (1.42 - (profile.attributes.stamina / 100) * 0.92)
       );
     }
 
